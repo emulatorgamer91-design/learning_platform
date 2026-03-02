@@ -48,6 +48,7 @@ A comprehensive web-based learning platform with split-screen interface for vide
 
 - Python 3.8+
 - ffmpeg installed on your system
+- Ollama installed on your system (Download from [ollama.com](https://ollama.com/))
 - For GPU support: CUDA-compatible NVIDIA GPU
 
 ### Setup
