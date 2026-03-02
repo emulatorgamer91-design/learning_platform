@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -:*)",
+      "Bash(where python)",
+      "Bash(where python3)",
+      "Bash(python3 -c \":*)",
+      "Bash(node --version)",
+      "Bash(node -e \":*)",
+      "Bash(python -c \":*)",
+      "Bash(.venv/Scripts/python.exe -c \"import app\")",
+      "Bash(.venv/Scripts/python.exe -c \":*)"
+    ]
+  }
+}
