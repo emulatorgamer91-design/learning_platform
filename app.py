@@ -7,6 +7,7 @@ Provides transcription services and file handling for the learning platform.
 import os
 import sys
 import subprocess
+import shutil
 
 # ─── Auto-restart under venv Python ──────────────────────────────────────────
 # When run directly (python app.py) from the system Python, re-exec under
@@ -25,7 +26,26 @@ if __name__ == '__main__':
             sys.exit(subprocess.run([_venv_python] + sys.argv).returncode)
 # ─────────────────────────────────────────────────────────────────────────────
 
+# ─── Hugging Face cache default (project preference) ─────────────────────────
+# Keep model downloads off C: by default for this app. Users can still override
+# by setting HF_HOME / HUGGINGFACE_HUB_CACHE / HF_HUB_CACHE explicitly.
+_default_hf_home = r'D:\HF'
+if not os.environ.get('HF_HOME'):
+    os.environ['HF_HOME'] = _default_hf_home
+
+_default_hf_hub = os.path.join(os.environ['HF_HOME'], 'hub')
+if not os.environ.get('HUGGINGFACE_HUB_CACHE'):
+    os.environ['HUGGINGFACE_HUB_CACHE'] = _default_hf_hub
+if not os.environ.get('HF_HUB_CACHE'):
+    os.environ['HF_HUB_CACHE'] = _default_hf_hub
+
+os.makedirs(os.environ['HF_HOME'], exist_ok=True)
+os.makedirs(os.environ['HUGGINGFACE_HUB_CACHE'], exist_ok=True)
+# ─────────────────────────────────────────────────────────────────────────────
+
 import json
+import io
+import base64
 import tempfile
 import uuid
 import re
@@ -36,9 +56,7 @@ from urllib.request import Request, urlopen
 from pathlib import Path
 
 
-# ─── Qwen TTS removed – browser Web Speech API is used instead ───────────────
-
-from flask import Flask, request, jsonify, send_file, send_from_directory, Response
+from flask import Flask, request, jsonify, send_file, send_from_directory, Response, after_this_request
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
 import threading
@@ -261,16 +279,42 @@ def _parse_iso_utc(value):
 
 def _build_segments(result):
     """Normalize transcript segments for API responses."""
-    segments = []
+    grouped_segments = []
+    current_group = None
+    sentence_break_chars = ('.',)
+
+    def flush_group():
+        nonlocal current_group
+        if not current_group:
+            return
+        current_group['text'] = ' '.join(current_group['parts']).strip()
+        current_group.pop('parts', None)
+        grouped_segments.append(current_group)
+        current_group = None
+
     for seg in (result or {}).get('segments', []):
-        segments.append({
-            'id': seg.get('id', 0),
-            'start': seg.get('start', 0),
-            'end': seg.get('end', 0),
-            'text': seg.get('text', '').strip(),
-            'words': seg.get('words', [])
-        })
-    return segments
+        text = (seg.get('text') or '').strip()
+        if not text:
+            continue
+
+        if current_group is None:
+            current_group = {
+                'id': seg.get('id', 0),
+                'start': seg.get('start', 0),
+                'end': seg.get('end', 0),
+                'words': list(seg.get('words', [])),
+                'parts': [text],
+            }
+        else:
+            current_group['end'] = seg.get('end', current_group['end'])
+            current_group['words'].extend(seg.get('words', []))
+            current_group['parts'].append(text)
+
+        if text.endswith(sentence_break_chars):
+            flush_group()
+
+    flush_group()
+    return grouped_segments
 
 
 def _restore_job_from_disk(job_id):
@@ -1664,9 +1708,6 @@ def translate_hinglish_api():
     )
 
 
-# ─── Qwen TTS removed – using browser Web Speech API instead ─────────────────
-
-
 @app.route('/api/ollama/status', methods=['GET'])
 def ollama_status():
     """Check if Ollama is available and return available models"""
@@ -1754,4 +1795,4 @@ def static_files(path):
 
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True)

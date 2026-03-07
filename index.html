@@ -128,6 +128,9 @@
         height: 100vh;
         z-index: 10;
       }
+      .video-container.expanded {
+        width: 100%;
+      }
 
       /* Transcript container scrollable */
       .transcript-container {
@@ -138,6 +141,9 @@
         height: 100vh;
         overflow-y: auto;
         z-index: 10;
+      }
+      .transcript-container.hidden {
+        display: none;
       }
 
       /* Simple thin range slider */
@@ -359,6 +365,8 @@
         setIsPlaying,
         videoReady,
         forceMuted,
+        isExpanded,
+        onToggleExpanded,
       }) => {
         const videoRef = useRef(null);
         const [volume, setVolume] = useState(1);
@@ -437,7 +445,9 @@
         };
 
         return (
-          <div className="video-container bg-slate-950 flex flex-col">
+          <div
+            className={`video-container bg-slate-950 flex flex-col ${isExpanded ? "expanded" : ""}`}
+          >
             {/* Header */}
             <div className="h-12 bg-gradient-to-r from-indigo-600 via-sky-500 to-emerald-500 flex items-center justify-between px-3 shrink-0">
               <div className="flex items-center gap-2 text-white">
@@ -449,6 +459,16 @@
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  onClick={onToggleExpanded}
+                  className="text-white text-xs px-2.5 py-1.5 rounded-md bg-white/20 hover:bg-white/30"
+                  title={isExpanded ? "Exit focus mode" : "Focus video"}
+                >
+                  <i
+                    className={`fas fa-${isExpanded ? "compress" : "expand"} mr-1`}
+                  ></i>
+                  {isExpanded ? "Exit Focus" : "Focus Video"}
+                </button>
                 <button
                   onClick={onGoHome}
                   className="text-white text-xs px-2.5 py-1.5 rounded-md bg-white/20 hover:bg-white/30"
@@ -583,6 +603,7 @@
         currentTime,
         onSeek,
         onTogglePlay,
+        onTimestampReadAloud,
         isActive,
         segmentRef,
         searchQuery,
@@ -591,6 +612,7 @@
         onRevert,
         targetLanguage,
         setTargetLanguage,
+        sourceLanguage,
         isTranslating,
         isSelected,
         onSelect,
@@ -641,7 +663,7 @@
           { code: "ja", name: "Japanese" },
           { code: "ko", name: "Korean" },
           { code: "ar", name: "Arabic" },
-        ];
+        ].filter((lang) => lang.code !== sourceLanguage);
 
         const displayText = translation ? translation.text : segment.text;
         const isTranslated = !!translation;
@@ -682,17 +704,38 @@
                 marginBottom: "4px",
               }}
             >
-              {!hideTimestamps && (
-                <span
-                  style={{
-                    color: "#666666",
-                    fontSize: "12px",
-                    fontFamily: "monospace",
-                  }}
-                >
-                  {formatTime(segment.start)}
-                </span>
-              )}
+              {!hideTimestamps &&
+                (isTranslated ? (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onTimestampReadAloud(segment);
+                    }}
+                    style={{
+                      color: "#2563eb",
+                      fontSize: "12px",
+                      fontFamily: "monospace",
+                      fontWeight: 600,
+                      background: "none",
+                      border: "none",
+                      padding: 0,
+                      cursor: "pointer",
+                    }}
+                    title="Start synced read aloud from this translated segment"
+                  >
+                    {formatTime(segment.start)}
+                  </button>
+                ) : (
+                  <span
+                    style={{
+                      color: "#666666",
+                      fontSize: "12px",
+                      fontFamily: "monospace",
+                    }}
+                  >
+                    {formatTime(segment.start)}
+                  </span>
+                ))}
 
               {/* Translate/Revert Button */}
               {!isTranslated ? (
@@ -1721,6 +1764,7 @@
 
         // Translate document text
         const translateDocumentText = async () => {
+          pauseActiveReadingForTranslation();
           setIsTranslatingDoc(true);
           setTranslatedDocText(""); // clear any selected-text translation first
           try {
@@ -1776,6 +1820,7 @@
         const translateSelectedText = async (capturedText) => {
           const textToTranslate = capturedText || selectedText;
           if (!textToTranslate) return;
+          pauseActiveReadingForTranslation();
           setIsTranslatingDoc(true);
           try {
             const translated = await translateDocumentHelper(
@@ -2870,7 +2915,6 @@
         setYoutubeUrl,
         onYoutubeSubmit,
         isUploading,
-
       }) => {
         const fileInputRef = useRef(null);
 
@@ -2938,7 +2982,7 @@
 
               <div className="text-gray-400 mb-6">— OR —</div>
 
-<button
+              <button
                 onClick={() => fileInputRef.current?.click()}
                 className="px-8 py-4 bg-black hover:bg-gray-800 text-white rounded-xl font-medium text-lg transition-all hover:scale-105 shadow-lg shadow-gray-400/50"
               >
@@ -2999,13 +3043,17 @@
         const [currentTime, setCurrentTime] = useState(0);
         const [duration, setDuration] = useState(0);
         const [isPlaying, setIsPlaying] = useState(false);
+        const [videoFocused, setVideoFocused] = useState(false);
         const [showSettings, setShowSettings] = useState(false);
         const [showExport, setShowExport] = useState(false);
         const [searchQuery, setSearchQuery] = useState("");
         const [youtubeUrl, setYoutubeUrl] = useState("");
 
         // Translation state
-        const [translations, setTranslations] = useState({}); // segmentId -> { text: '', language: '', original: '' }
+        const [translations, setTranslations] = useState({}); // currently selected transcript view: segmentId -> { text, language, original }
+        const [translationLibrary, setTranslationLibrary] = useState({}); // langCode -> segment map
+        const [transcriptViewLanguage, setTranscriptViewLanguage] =
+          useState("original");
         const [selectedSegment, setSelectedSegment] = useState(null);
         const [targetLanguage, setTargetLanguage] = useState("es");
         const [isTranslating, setIsTranslating] = useState(false);
@@ -3016,8 +3064,14 @@
 
         // ── Read Aloud (translated transcript) state ────────────────────
         const [readAloudActive, setReadAloudActive] = useState(false);
+        const [readAloudPaused, setReadAloudPaused] = useState(false);
+        const [readAloudPending, setReadAloudPending] = useState(false);
+        const [readAloudResumeIdx, setReadAloudResumeIdx] = useState(0);
         const [readAloudSegIdx, setReadAloudSegIdx] = useState(-1);
         const readAloudAbortRef = useRef(false);
+        const readAloudRunIdRef = useRef(0);
+        const readAloudPausedRef = useRef(false);
+        const readAloudPauseResolversRef = useRef([]);
 
         // Document viewer state
         const [showDocument, setShowDocument] = useState(false);
@@ -3033,8 +3087,105 @@
         const [ttsPlaying, setTtsPlaying] = useState(false);
         const [browserVoices, setBrowserVoices] = useState([]);
         const [browserVoiceName, setBrowserVoiceName] = useState("");
-        const [ttsRate, setTtsRate] = useState(1.0);
+        const [ttsRate, setTtsRate] = useState(() => {
+          try {
+            const s = localStorage.getItem("learnstream_tts");
+            return s ? (JSON.parse(s).rate ?? 1.0) : 1.0;
+          } catch {
+            return 1.0;
+          }
+        });
         const [readingMode, setReadingMode] = useState("extensive");
+        const [speakingStyle, setSpeakingStyle] = useState(() => {
+          try {
+            const s = localStorage.getItem("learnstream_tts");
+            return s ? (JSON.parse(s).style ?? "neutral") : "neutral";
+          } catch {
+            return "neutral";
+          }
+        });
+
+        const sourceTranscriptLanguage = transcription?.language || "en";
+        const activeTranslationCount = Object.keys(translations).length;
+
+        // Persist TTS settings
+        useEffect(() => {
+          localStorage.setItem(
+            "learnstream_tts",
+            JSON.stringify({
+              rate: ttsRate,
+              style: speakingStyle,
+            }),
+          );
+        }, [ttsRate, speakingStyle]);
+
+        // Speaking style presets — adjust pitch, rate multiplier, and volume
+        const SPEAKING_STYLES = {
+          neutral: {
+            label: "Neutral",
+            icon: "comment",
+            pitch: 1.0,
+            rateMul: 1.0,
+            volume: 1.0,
+            desc: "Default natural voice",
+          },
+          warm: {
+            label: "Warm",
+            icon: "heart",
+            pitch: 0.92,
+            rateMul: 0.92,
+            volume: 0.95,
+            desc: "Friendly and gentle tone",
+          },
+          energetic: {
+            label: "Energetic",
+            icon: "bolt",
+            pitch: 1.12,
+            rateMul: 1.12,
+            volume: 1.0,
+            desc: "Upbeat and lively delivery",
+          },
+          calm: {
+            label: "Calm",
+            icon: "spa",
+            pitch: 0.88,
+            rateMul: 0.85,
+            volume: 0.85,
+            desc: "Soft and soothing pace",
+          },
+          professional: {
+            label: "Professional",
+            icon: "briefcase",
+            pitch: 0.95,
+            rateMul: 1.0,
+            volume: 1.0,
+            desc: "Clear and authoritative",
+          },
+          storyteller: {
+            label: "Storyteller",
+            icon: "book-open",
+            pitch: 1.06,
+            rateMul: 0.88,
+            volume: 1.0,
+            desc: "Expressive narration with natural pacing",
+          },
+          newscaster: {
+            label: "Newscaster",
+            icon: "broadcast-tower",
+            pitch: 0.97,
+            rateMul: 1.05,
+            volume: 1.0,
+            desc: "Crisp broadcast-style delivery",
+          },
+          whisper: {
+            label: "Whisper",
+            icon: "volume-down",
+            pitch: 1.05,
+            rateMul: 0.8,
+            volume: 0.55,
+            desc: "Soft, quiet whisper",
+          },
+        };
 
         // TTS highlight tracking
         const [ttsChunkIdx, setTtsChunkIdx] = useState(-1); // current sentence/chunk index
@@ -3163,6 +3314,80 @@
 
         const browserTtsAvailable =
           typeof window !== "undefined" && "speechSynthesis" in window;
+        const ttsReadAvailable = browserTtsAvailable;
+
+        // Helper: group voices by language, Google voices first, with sorted language groups
+        const renderVoiceOptions = (voices, priorityLangs = ["hi", "en"]) => {
+          if (!voices.length) return null;
+          const LANG_LABELS = {
+            en: "English",
+            hi: "Hindi",
+            zh: "Chinese",
+            ja: "Japanese",
+            ko: "Korean",
+            de: "German",
+            fr: "French",
+            ru: "Russian",
+            pt: "Portuguese",
+            es: "Spanish",
+            it: "Italian",
+            ar: "Arabic",
+            bn: "Bengali",
+            ur: "Urdu",
+            tr: "Turkish",
+            vi: "Vietnamese",
+            th: "Thai",
+            nl: "Dutch",
+            pl: "Polish",
+            sv: "Swedish",
+          };
+          // Sort: Google/Natural voices first within each group
+          const sortVoices = (a, b) => {
+            const aGoogle = /google/i.test(a.name) ? 0 : 1;
+            const bGoogle = /google/i.test(b.name) ? 0 : 1;
+            if (aGoogle !== bGoogle) return aGoogle - bGoogle;
+            const aNatural = /natural|neural|online/i.test(a.name) ? 0 : 1;
+            const bNatural = /natural|neural|online/i.test(b.name) ? 0 : 1;
+            if (aNatural !== bNatural) return aNatural - bNatural;
+            return a.name.localeCompare(b.name);
+          };
+          // Build language groups
+          const groups = {};
+          voices.forEach((v) => {
+            const prefix = v.lang.split("-")[0].split("_")[0].toLowerCase();
+            if (!groups[prefix]) groups[prefix] = [];
+            groups[prefix].push(v);
+          });
+          // Sort each group internally
+          Object.values(groups).forEach((g) => g.sort(sortVoices));
+          // Order: priority langs first, then rest alphabetically
+          const orderedKeys = [
+            ...priorityLangs.filter((l) => groups[l]),
+            ...Object.keys(groups)
+              .filter((k) => !priorityLangs.includes(k))
+              .sort(),
+          ];
+          if (orderedKeys.length <= 1 && voices.length <= 8) {
+            // Few voices, no need for optgroups
+            return voices.sort(sortVoices).map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.name}
+              </option>
+            ));
+          }
+          return orderedKeys.map((lang) => (
+            <optgroup
+              key={lang}
+              label={`${LANG_LABELS[lang] || lang.toUpperCase()} (${groups[lang].length})`}
+            >
+              {groups[lang].map((v) => (
+                <option key={v.name} value={v.name}>
+                  {v.name}
+                </option>
+              ))}
+            </optgroup>
+          ));
+        };
 
         React.useEffect(() => {
           if (!browserTtsAvailable) return;
@@ -3185,8 +3410,32 @@
         // Ref to track TTS queue & keep-alive timer across renders
         const ttsQueueRef = useRef([]);
         const ttsKeepAliveRef = useRef(null);
+        const ttsAbortRef = useRef(false);
+
+        const speakBrowserOnce = (
+          text,
+          lang,
+          voice,
+          rate = 1.0,
+          pitch = 1.0,
+          volume = 1.0,
+        ) =>
+          new Promise((resolve) => {
+            const utt = new SpeechSynthesisUtterance(text);
+            utt.rate = Math.min(2, Math.max(0.3, rate));
+            utt.pitch = Math.min(2, Math.max(0, pitch));
+            utt.volume = Math.min(1, Math.max(0, volume));
+            if (voice) utt.voice = voice;
+            utt.lang = lang;
+
+            utt.onend = () => resolve(true);
+            utt.onerror = () => resolve(false);
+
+            window.speechSynthesis.speak(utt);
+          });
 
         const stopTts = () => {
+          ttsAbortRef.current = true;
           ttsQueueRef.current = [];
           if (ttsKeepAliveRef.current) {
             clearInterval(ttsKeepAliveRef.current);
@@ -3198,6 +3447,89 @@
           setTtsWordIdx(-1);
           setTtsWordLen(0);
           setTtsSentences([]);
+        };
+
+        const pauseActiveReadingForTranslation = () => {
+          if (ttsPlaying) {
+            stopTts();
+          }
+          if (readAloudActive) {
+            stopReadAloud();
+            setIsPlaying(false);
+          }
+        };
+
+        const flushReadAloudPauseResolvers = () => {
+          const resolvers = readAloudPauseResolversRef.current.splice(0);
+          resolvers.forEach((resolve) => resolve());
+        };
+
+        const setReadAloudPausedState = (paused) => {
+          readAloudPausedRef.current = paused;
+          setReadAloudPaused(paused);
+          if (!paused) {
+            flushReadAloudPauseResolvers();
+          }
+        };
+
+        const waitForReadAloudResume = async (runId) => {
+          while (
+            readAloudPausedRef.current &&
+            !readAloudAbortRef.current &&
+            readAloudRunIdRef.current === runId
+          ) {
+            await new Promise((resolve) => {
+              readAloudPauseResolversRef.current.push(resolve);
+            });
+          }
+        };
+
+        const waitMsRespectingReadAloudPause = async (ms, runId) => {
+          const endTime = Date.now() + Math.max(0, ms || 0);
+          while (Date.now() < endTime) {
+            if (
+              readAloudAbortRef.current ||
+              readAloudRunIdRef.current !== runId
+            ) {
+              return;
+            }
+            await waitForReadAloudResume(runId);
+            if (
+              readAloudAbortRef.current ||
+              readAloudRunIdRef.current !== runId
+            ) {
+              return;
+            }
+            const remaining = endTime - Date.now();
+            if (remaining <= 0) return;
+            await waitMs(Math.min(50, remaining));
+          }
+        };
+
+        const resetBrowserSpeechSynthesis = async () => {
+          if (!browserTtsAvailable) return;
+
+          try {
+            if (window.speechSynthesis.paused) {
+              window.speechSynthesis.resume();
+            }
+            window.speechSynthesis.cancel();
+          } catch (error) {
+            console.warn("speechSynthesis reset failed:", error);
+          }
+
+          for (let attempt = 0; attempt < 10; attempt++) {
+            if (
+              !window.speechSynthesis.speaking &&
+              !window.speechSynthesis.pending &&
+              !window.speechSynthesis.paused
+            ) {
+              return;
+            }
+            await waitMs(20);
+          }
+
+          await waitMs(40);
         };
 
         // Split long text into chunks at sentence boundaries (~180 chars max)
@@ -3255,25 +3587,47 @@
           return text;
         };
 
-        const speakText = (text, ttsLang) => {
-          if (!browserTtsAvailable) {
-            alert("Your browser does not support text-to-speech.");
+        const speakText = async (text, ttsLang) => {
+          const sourceText = typeof text === "string" ? text.trim() : "";
+          if (!sourceText) {
+            alert("No text available to read aloud.");
             return;
           }
+
           if (ttsPlaying) {
             stopTts();
             return;
           }
 
+          ttsAbortRef.current = false;
+
+          // Ensure any previously queued/paused utterance is cleared before a fresh start.
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
+          if (window.speechSynthesis.speaking) {
+            stopTts();
+          }
           window.speechSynthesis.cancel();
+
+          // stopTts() above may have set ttsAbortRef = true; reset it for this new run.
+          ttsAbortRef.current = false;
 
           // Get reading mode settings
           const mode = READING_MODES[readingMode] || READING_MODES.extensive;
-          const effectiveRate = ttsRate * (mode.rate / 1.0); // mode rate modifies user slider
+          const style =
+            SPEAKING_STYLES[speakingStyle] || SPEAKING_STYLES.neutral;
+          const effectiveRate = ttsRate * (mode.rate / 1.0) * style.rateMul;
+          const effectivePitch = (mode.pitch || 1.0) * style.pitch;
+          const effectiveVolume = style.volume;
           const pauseMs = mode.pauseMs || 300;
 
           // Apply text transformation for the reading mode
-          const processedText = applyReadingTransform(text, readingMode);
+          const processedText = applyReadingTransform(sourceText, readingMode);
+          if (!browserTtsAvailable) {
+            alert("Your browser does not support text-to-speech.");
+            return;
+          }
 
           // Detect language from code, with script-based fallback
           let bcp = BROWSER_LANG_MAP[ttsLang] || "en";
@@ -3307,103 +3661,95 @@
           } else {
             chunks = chunkText(processedText);
           }
+          if (!chunks.length || !chunks[0] || !chunks[0].trim()) {
+            setTtsPlaying(false);
+            setTtsSentences([]);
+            return;
+          }
+
           ttsQueueRef.current = chunks.slice(1);
 
           // Store sentences/chunks for highlight rendering
           setTtsSentences(chunks);
-          let currentChunkIndex = 0;
+          const speakBrowserChunk = (chunk) =>
+            new Promise((resolve) => {
+              const utt = new SpeechSynthesisUtterance(chunk);
+              utt.rate = Math.min(2, Math.max(0.3, effectiveRate));
+              utt.pitch = Math.min(2, Math.max(0, effectivePitch));
+              utt.volume = Math.min(1, Math.max(0, effectiveVolume));
+              if (picked) utt.voice = picked;
+              utt.lang = bcp;
 
-          const speakChunk = (chunk) => {
-            const ci = currentChunkIndex;
-            setTtsChunkIdx(ci);
+              utt.onboundary = (ev) => {
+                if (ev.name === "word") {
+                  setTtsWordIdx(ev.charIndex);
+                  setTtsWordLen(
+                    ev.charLength ||
+                      chunk.slice(ev.charIndex).match(/^\S*/)?.[0]?.length ||
+                      0,
+                  );
+                }
+              };
+
+              utt.onend = () => resolve(true);
+              utt.onerror = (e) => {
+                console.warn("TTS chunk error:", e?.error || e);
+                resolve(false);
+              };
+
+              window.speechSynthesis.speak(utt);
+            });
+
+          setTtsPlaying(true);
+
+          if (ttsKeepAliveRef.current) clearInterval(ttsKeepAliveRef.current);
+          ttsKeepAliveRef.current = setInterval(() => {
+            if (
+              window.speechSynthesis.speaking &&
+              !window.speechSynthesis.paused
+            ) {
+              window.speechSynthesis.pause();
+              window.speechSynthesis.resume();
+            }
+          }, 10000);
+
+          // ── Browser voice: per-chunk walk ──────────────────
+          for (let i = 0; i < chunks.length; i++) {
+            if (ttsAbortRef.current) break;
+
+            const chunk = chunks[i];
+            setTtsChunkIdx(i);
             setTtsWordIdx(-1);
             setTtsWordLen(0);
 
-            // Auto-scroll to current sentence
             setTimeout(() => {
-              const el = document.getElementById(`tts-sentence-${ci}`);
+              const el = document.getElementById(`tts-sentence-${i}`);
               if (el)
                 el.scrollIntoView({ behavior: "smooth", block: "center" });
             }, 60);
 
-            const utt = new SpeechSynthesisUtterance(chunk);
-            utt.rate = Math.min(2, Math.max(0.3, effectiveRate));
-            utt.pitch = mode.pitch || 1.0;
-            if (picked) utt.voice = picked;
-            utt.lang = bcp;
+            await speakBrowserChunk(chunk);
 
-            // Word-level highlight via boundary events
-            utt.onboundary = (ev) => {
-              if (ev.name === "word") {
-                setTtsWordIdx(ev.charIndex);
-                setTtsWordLen(
-                  ev.charLength ||
-                    chunk.slice(ev.charIndex).match(/^\S*/)?.[0]?.length ||
-                    0,
-                );
-              }
-            };
+            if (ttsAbortRef.current) break;
+            if (i < chunks.length - 1) {
+              await new Promise((resolve) => setTimeout(resolve, pauseMs));
+            }
+          }
 
-            utt.onend = () => {
-              currentChunkIndex++;
-              const next = ttsQueueRef.current.shift();
-              if (next) {
-                // Add pause between chunks based on reading mode
-                setTimeout(() => speakChunk(next), pauseMs);
-              } else {
-                if (ttsKeepAliveRef.current) {
-                  clearInterval(ttsKeepAliveRef.current);
-                  ttsKeepAliveRef.current = null;
-                }
-                setTtsPlaying(false);
-                setTtsChunkIdx(-1);
-                setTtsWordIdx(-1);
-                setTtsWordLen(0);
-                setTtsSentences([]);
-              }
-            };
-            utt.onerror = (e) => {
-              console.warn("TTS chunk error:", e?.error || e);
-              currentChunkIndex++;
-              const next = ttsQueueRef.current.shift();
-              if (next) {
-                setTimeout(() => speakChunk(next), pauseMs);
-              } else {
-                if (ttsKeepAliveRef.current) {
-                  clearInterval(ttsKeepAliveRef.current);
-                  ttsKeepAliveRef.current = null;
-                }
-                setTtsPlaying(false);
-                setTtsChunkIdx(-1);
-                setTtsWordIdx(-1);
-                setTtsWordLen(0);
-                setTtsSentences([]);
-              }
-            };
-            window.speechSynthesis.speak(utt);
-          };
-
-          setTtsPlaying(true);
-
-          setTimeout(() => {
-            speakChunk(chunks[0]);
-            if (ttsKeepAliveRef.current) clearInterval(ttsKeepAliveRef.current);
-            ttsKeepAliveRef.current = setInterval(() => {
-              if (
-                window.speechSynthesis.speaking &&
-                !window.speechSynthesis.paused
-              ) {
-                window.speechSynthesis.pause();
-                window.speechSynthesis.resume();
-              }
-            }, 10000);
-          }, 50);
+          if (ttsKeepAliveRef.current) {
+            clearInterval(ttsKeepAliveRef.current);
+            ttsKeepAliveRef.current = null;
+          }
+          setTtsPlaying(false);
+          setTtsChunkIdx(-1);
+          setTtsWordIdx(-1);
+          setTtsWordLen(0);
+          setTtsSentences([]);
         };
         const [videoReady, setVideoReady] = useState(true); // Track if video is ready to play
 
         // Ollama Chat state
         const [showChat, setShowChat] = useState(false);
-
 
         const transcriptRef = useRef(null);
         const activeSegmentRef = useRef(null);
@@ -3546,7 +3892,6 @@
               if (data.status === "completed") {
                 setTranscription(data.transcription);
                 setDuration(data.transcription.duration);
-
               } else if (data.status !== "error") {
                 setTimeout(check, 2000);
               } else if (data.status === "error") {
@@ -3564,11 +3909,28 @@
         // Handle seek from transcript
         const handleSeek = (time) => {
           setCurrentTime(time);
+
+          if (!transcription?.segments?.length) {
+            return;
+          }
+
+          const targetIndex = transcription.segments.findIndex(
+            (segment, index, segments) => {
+              const nextStart = segments[index + 1]?.start ?? Infinity;
+              return time >= segment.start && time < nextStart;
+            },
+          );
+
+          if (targetIndex >= 0 && (readAloudActive || readAloudPaused)) {
+            setReadAloudResumeIdx(targetIndex);
+            setReadAloudSegIdx(targetIndex);
+          }
         };
 
         const handleBackToHome = () => {
           stopReadAloud();
           setIsPlaying(false);
+          setVideoFocused(false);
           setShowChat(false);
 
           setShowExport(false);
@@ -3576,6 +3938,9 @@
           setSearchQuery("");
           setStatus(null);
           setTranscription(null);
+          setTranslationLibrary({});
+          setTranscriptViewLanguage("original");
+          setTranslations({});
           setJobId(null);
           setFileType(null);
           setCurrentTime(0);
@@ -3641,6 +4006,80 @@
             ? text
             : `[HI] ${text}`;
         };
+
+        const getTranscriptLanguageLabel = (langCode) => {
+          if (langCode === "original") {
+            return `Original (${String(sourceTranscriptLanguage || "en").toUpperCase()})`;
+          }
+
+          const labelMap = {
+            en: "English",
+            hinglish: "Hinglish",
+            hi: "Hindi",
+            es: "Spanish",
+            fr: "French",
+            de: "German",
+            it: "Italian",
+            pt: "Portuguese",
+            ru: "Russian",
+            zh: "Chinese",
+            ja: "Japanese",
+            ko: "Korean",
+            ar: "Arabic",
+            bn: "Bengali",
+            ur: "Urdu",
+            tr: "Turkish",
+            vi: "Vietnamese",
+            th: "Thai",
+            nl: "Dutch",
+            pl: "Polish",
+            sv: "Swedish",
+          };
+
+          return labelMap[langCode] || String(langCode || "").toUpperCase();
+        };
+
+        const switchTranscriptView = (langCode) => {
+          pauseActiveReadingForTranslation();
+          setSelectedSegment(null);
+
+          if (langCode === "original") {
+            setTranscriptViewLanguage("original");
+            setTranslations({});
+            return;
+          }
+
+          const nextTranslations = translationLibrary[langCode] || {};
+          setTranscriptViewLanguage(langCode);
+          setTranslations(nextTranslations);
+        };
+
+        const getCachedTranslationCount = (langCode) =>
+          Object.keys(translationLibrary[langCode] || {}).length;
+
+        const isTranscriptLanguageFullyCached = (langCode) => {
+          if (!transcription?.segments?.length) return false;
+          return (
+            getCachedTranslationCount(langCode) >= transcription.segments.length
+          );
+        };
+
+        const availableTranscriptOptions = [
+          {
+            code: "original",
+            label: getTranscriptLanguageLabel("original"),
+          },
+          ...Object.keys(translationLibrary)
+            .sort((a, b) =>
+              getTranscriptLanguageLabel(a).localeCompare(
+                getTranscriptLanguageLabel(b),
+              ),
+            )
+            .map((langCode) => ({
+              code: langCode,
+              label: `${getTranscriptLanguageLabel(langCode)} (${getCachedTranslationCount(langCode)}/${transcription?.segments?.length || 0})`,
+            })),
+        ];
 
         // Translation function using MyMemory API with fallback for Hindi
         const translateText = async (text, targetLang) => {
@@ -3733,21 +4172,43 @@
         };
 
         const handleTranslate = async (segment) => {
+          pauseActiveReadingForTranslation();
           setIsTranslating(true);
           try {
+            if (targetLanguage === sourceTranscriptLanguage) {
+              switchTranscriptView("original");
+              setSelectedSegment(null);
+              return;
+            }
+
+            const segmentId = String(segment.id);
+            const cachedTranslation =
+              translationLibrary[targetLanguage]?.[segmentId];
+            if (cachedTranslation) {
+              setTranscriptViewLanguage(targetLanguage);
+              setTranslations(translationLibrary[targetLanguage] || {});
+              setSelectedSegment(null);
+              return;
+            }
+
             const translatedText = await translateText(
               segment.text,
               targetLanguage,
             );
-            const segmentId = String(segment.id); // Ensure string key
-            setTranslations((prev) => ({
-              ...prev,
+            const nextLanguageTranslations = {
+              ...(translationLibrary[targetLanguage] || {}),
               [segmentId]: {
                 text: translatedText,
                 language: targetLanguage,
                 original: segment.text,
               },
+            };
+            setTranslationLibrary((prev) => ({
+              ...prev,
+              [targetLanguage]: nextLanguageTranslations,
             }));
+            setTranscriptViewLanguage(targetLanguage);
+            setTranslations(nextLanguageTranslations);
             // Close the translation panel after successful translation
             setSelectedSegment(null);
           } catch (error) {
@@ -3763,16 +4224,43 @@
 
         const handleRevert = (segmentId) => {
           const key = String(segmentId);
-          setTranslations((prev) => {
-            const newTranslations = { ...prev };
-            delete newTranslations[key];
-            return newTranslations;
+          if (transcriptViewLanguage === "original") return;
+
+          const nextTranslations = {
+            ...(translationLibrary[transcriptViewLanguage] || {}),
+          };
+          delete nextTranslations[key];
+
+          setTranslationLibrary((prev) => {
+            const nextLibrary = { ...prev };
+            if (Object.keys(nextTranslations).length > 0) {
+              nextLibrary[transcriptViewLanguage] = nextTranslations;
+            } else {
+              delete nextLibrary[transcriptViewLanguage];
+            }
+            return nextLibrary;
           });
+
+          if (Object.keys(nextTranslations).length > 0) {
+            setTranslations(nextTranslations);
+          } else {
+            setTranscriptViewLanguage("original");
+            setTranslations({});
+          }
         };
 
         // ── Translate ALL segments to Hinglish via GLM4 batch API ──────
         const handleTranslateAllHinglish = async () => {
           if (!transcription?.segments?.length) return;
+          pauseActiveReadingForTranslation();
+          if (isTranscriptLanguageFullyCached("hinglish")) {
+            switchTranscriptView("hinglish");
+            return;
+          }
+
+          const existingTranslations = translationLibrary.hinglish || {};
+          setTranscriptViewLanguage("hinglish");
+          setTranslations(existingTranslations);
           const total = transcription.segments.length;
           setIsTranslatingAll(true);
           setTranslateProgress({
@@ -3842,10 +4330,19 @@
                     }));
                     // Update translations progressively so user sees them appear
                     if (event.done % 5 === 0 || event.done === event.total) {
-                      setTranslations((prev) => ({
-                        ...prev,
+                      const nextLanguageTranslations = {
+                        ...existingTranslations,
                         ...batchTranslations,
+                      };
+                      setTranslationLibrary((prev) => ({
+                        ...prev,
+                        hinglish: {
+                          ...(prev.hinglish || {}),
+                          ...batchTranslations,
+                        },
                       }));
+                      setTranscriptViewLanguage("hinglish");
+                      setTranslations(nextLanguageTranslations);
                     }
                   } else if (event.type === "done") {
                     console.log(
@@ -3859,7 +4356,16 @@
             }
 
             // Final flush — apply all remaining translations
-            setTranslations((prev) => ({ ...prev, ...batchTranslations }));
+            const finalTranslations = {
+              ...existingTranslations,
+              ...batchTranslations,
+            };
+            setTranslationLibrary((prev) => ({
+              ...prev,
+              hinglish: finalTranslations,
+            }));
+            setTranscriptViewLanguage("hinglish");
+            setTranslations(finalTranslations);
           } catch (error) {
             console.error("Batch Hinglish translation failed:", error);
             alert("Hinglish translation failed: " + error.message);
@@ -3904,45 +4410,72 @@
         // ── Read Aloud : stop ───────────────────────────────────────────────
         const stopReadAloud = () => {
           readAloudAbortRef.current = true;
+          readAloudRunIdRef.current += 1;
+          setReadAloudPending(false);
+          setReadAloudResumeIdx(0);
+          setReadAloudPausedState(false);
+          flushReadAloudPauseResolvers();
           if (browserTtsAvailable) window.speechSynthesis.cancel();
           setReadAloudActive(false);
           setReadAloudSegIdx(-1);
         };
 
-        // ── Read Aloud : walk through translated segments with TTS + video sync ──
-        const handleReadAloudTranslated = async () => {
-          if (!transcription?.segments?.length) return;
-          const hasTranslations = Object.keys(translations).length > 0;
-          if (!hasTranslations) {
-            alert("Please translate the transcript first.");
-            return;
-          }
-          if (readAloudActive) {
-            stopReadAloud();
-            return;
-          }
-          if (!browserTtsAvailable) {
-            alert("Your browser does not support text-to-speech.");
-            return;
+        const pauseReadAloud = () => {
+          if (!readAloudActive || readAloudPaused) return;
+          readAloudAbortRef.current = true;
+          readAloudRunIdRef.current += 1;
+          setReadAloudResumeIdx(Math.max(0, readAloudSegIdx));
+          setReadAloudPending(false);
+          setReadAloudPausedState(true);
+          flushReadAloudPauseResolvers();
+          if (browserTtsAvailable) window.speechSynthesis.cancel();
+          setIsPlaying(false);
+        };
+
+        const resumeReadAloud = async () => {
+          if (!readAloudActive || !readAloudPaused) return;
+          const resumeIndex = Math.max(0, readAloudResumeIdx);
+          await runTranslatedReadAloud(resumeIndex);
+        };
+
+        const waitMs = (ms) =>
+          new Promise((resolve) => setTimeout(resolve, Math.max(0, ms || 0)));
+
+        const getNaturalSegmentPause = (text, currentSeg, nextSeg) => {
+          const safeText = (text || "").trim();
+          const trailing = safeText.slice(-1);
+
+          // Tight, human-like pauses — audio preloading eliminates decode lag
+          // so we only need the perceptual breathing space.
+          let basePause = 45; // conversational handoff — crisp but not jarring
+          if (/[,:;]$/.test(safeText)) basePause = 65;
+          if (/[.!?।]$/.test(safeText)) basePause = 95;
+          if (safeText.length > 120) basePause += 15;
+
+          const currentEnd = Number(currentSeg?.end);
+          const nextStart = Number(nextSeg?.start);
+          if (Number.isFinite(currentEnd) && Number.isFinite(nextStart)) {
+            const timelineGap = Math.max(0, nextStart - currentEnd);
+            // Scale timeline gaps gently — just enough to feel the rhythm
+            const timelinePauseMs = Math.min(120, timelineGap * 1000 * 0.3);
+            basePause += timelinePauseMs;
           }
 
-          window.speechSynthesis.cancel();
-          readAloudAbortRef.current = false;
-          setReadAloudActive(true);
+          // Question cadence: tiny reflective beat
+          if (trailing === "?") basePause += 10;
 
-          // Detect the language code from the first translated segment
-          const firstTrans = Object.values(translations)[0];
-          const langCode = firstTrans?.language || "en";
-          // Hinglish is a Hindi-English mix — treat as Hindi for voice matching
+          // Natural range: prompt but not robotic, breathing room without drag
+          return Math.min(160, Math.max(30, Math.round(basePause)));
+        };
+
+        const getTranslatedReadAloudVoice = (langCode) => {
           const bcp =
             langCode === "hinglish"
               ? "hi"
               : BROWSER_LANG_MAP[langCode] || langCode;
 
-          // Pick best voice for the language
           const voices = window.speechSynthesis.getVoices();
           const selectedVoice = voices.find((v) => v.name === browserVoiceName);
-          // For Hinglish, accept both Hindi and English user-selected voices
           const selectedMatchesLang =
             selectedVoice &&
             (selectedVoice.lang.startsWith(bcp) ||
@@ -3953,61 +4486,188 @@
               selectedVoice ||
               voices[0];
 
-          // Start video from beginning of first segment, muted (forceMuted is set via readAloudActive)
+          return { bcp, picked };
+        };
+
+        const getTranslatedSegmentText = (segments, index) => {
+          if (index < 0 || index >= segments.length) return "";
+          const seg = segments[index];
+          const sid = String(seg.id);
+          const trans = translations[sid];
+          return (trans ? trans.text : seg.text || "").trim();
+        };
+
+        const startTranslatedReadAloudFromIndex = async (startIndex) => {
+          if (!transcription?.segments?.length) return;
+
+          const safeStartIndex = Math.max(
+            0,
+            Math.min(startIndex, transcription.segments.length - 1),
+          );
+
+          if (ttsPlaying) {
+            stopTts();
+          }
+          if (readAloudActive || readAloudPaused) {
+            stopReadAloud();
+            await waitMs(40);
+          }
+
+          setReadAloudResumeIdx(safeStartIndex);
+          setReadAloudSegIdx(safeStartIndex);
+          await runTranslatedReadAloud(safeStartIndex);
+        };
+
+        const runTranslatedReadAloud = async (startIndex = 0) => {
+          if (!transcription?.segments?.length) return;
+          const hasTranslations = Object.keys(translations).length > 0;
+          if (!hasTranslations) {
+            alert("Please translate the transcript first.");
+            return;
+          }
+
+          readAloudAbortRef.current = false;
+          setReadAloudPausedState(false);
+          setReadAloudPending(true);
+          setReadAloudActive(true);
+
+          // Detect the language code from the first translated segment
+          const firstTrans = Object.values(translations)[0];
+          const langCode = firstTrans?.language || "en";
+          if (!browserTtsAvailable) {
+            alert("Your browser does not support text-to-speech.");
+            setReadAloudPending(false);
+            setReadAloudActive(false);
+            return;
+          }
+
+          await resetBrowserSpeechSynthesis();
+          const { bcp, picked } = getTranslatedReadAloudVoice(langCode);
+          const runId = readAloudRunIdRef.current + 1;
+          readAloudRunIdRef.current = runId;
+
+          // Start video from beginning of first segment, muted
           const segments = transcription.segments;
-          setCurrentTime(segments[0].start);
+          const safeStartIndex = Math.max(
+            0,
+            Math.min(startIndex, segments.length - 1),
+          );
+          setReadAloudResumeIdx(safeStartIndex);
+          setReadAloudSegIdx(safeStartIndex);
+          setCurrentTime(segments[safeStartIndex].start);
+          await new Promise((resolve) => setTimeout(resolve, 0));
           setIsPlaying(true);
+          setReadAloudPending(false);
 
-          // Walk segments one by one
-          for (let i = 0; i < segments.length; i++) {
-            if (readAloudAbortRef.current) break;
+          // Apply speaking style to read-aloud
+          const raStyle =
+            SPEAKING_STYLES[speakingStyle] || SPEAKING_STYLES.neutral;
+          const raRate = ttsRate * raStyle.rateMul;
+          const raPitch = raStyle.pitch;
+          const raVolume = raStyle.volume;
 
+          // ── Browser voice: per-segment walk ────────────────
+          for (let i = safeStartIndex; i < segments.length; i++) {
+            if (
+              readAloudAbortRef.current ||
+              readAloudRunIdRef.current !== runId
+            )
+              break;
+            await waitForReadAloudResume(runId);
+            if (
+              readAloudAbortRef.current ||
+              readAloudRunIdRef.current !== runId
+            )
+              break;
             const seg = segments[i];
-            const sid = String(seg.id);
-            const trans = translations[sid];
-            const textToSpeak = trans ? trans.text : seg.text;
+            const cleanedText = getTranslatedSegmentText(segments, i);
+            if (!cleanedText) continue;
 
-            // Seek video to segment start
+            setReadAloudResumeIdx(i);
             setCurrentTime(seg.start);
             setReadAloudSegIdx(i);
 
-            // Speak this segment's text
-            await new Promise((resolve) => {
-              if (readAloudAbortRef.current) {
-                resolve();
-                return;
-              }
+            try {
+              await speakBrowserOnce(
+                cleanedText,
+                bcp,
+                picked,
+                raRate,
+                raPitch,
+                raVolume,
+              );
+            } catch (e) {
+              if (
+                readAloudAbortRef.current ||
+                readAloudRunIdRef.current !== runId
+              )
+                break;
+              console.warn("Browser TTS error:", e?.message || e);
+              break;
+            }
 
-              const utt = new SpeechSynthesisUtterance(textToSpeak);
-              utt.rate = ttsRate;
-              utt.pitch = 1.0;
-              if (picked) utt.voice = picked;
-              utt.lang = bcp;
-
-              utt.onend = () => resolve();
-              utt.onerror = (e) => {
-                console.warn("Read-aloud TTS error:", e?.error || e);
-                resolve();
-              };
-
-              window.speechSynthesis.speak(utt);
-            });
-
-            // Small pause between segments
-            if (!readAloudAbortRef.current) {
-              await new Promise((r) => setTimeout(r, 200));
+            if (
+              !readAloudAbortRef.current &&
+              readAloudRunIdRef.current === runId
+            ) {
+              const nextSeg = i < segments.length - 1 ? segments[i + 1] : null;
+              await waitMsRespectingReadAloudPause(
+                getNaturalSegmentPause(cleanedText, seg, nextSeg),
+                runId,
+              );
             }
           }
 
           // Done — clean up
-          setReadAloudActive(false);
-          setReadAloudSegIdx(-1);
+          if (readAloudRunIdRef.current === runId) {
+            setReadAloudPending(false);
+            setReadAloudPausedState(false);
+            setReadAloudActive(false);
+            setReadAloudSegIdx(-1);
+          }
+        };
+
+        // ── Read Aloud : walk through translated segments with TTS + video sync ──
+        const handleReadAloudTranslated = async () => {
+          if (readAloudActive) {
+            if (readAloudPaused) {
+              await startTranslatedReadAloudFromIndex(readAloudResumeIdx);
+            } else {
+              pauseReadAloud();
+            }
+            return;
+          }
+
+          await startTranslatedReadAloudFromIndex(readAloudResumeIdx || 0);
+        };
+
+        const handleTranslatedTimestampReadAloud = async (segment) => {
+          if (!transcription?.segments?.length) return;
+          const segmentIndex = transcription.segments.findIndex(
+            (entry) => entry.id === segment.id,
+          );
+          if (segmentIndex < 0) return;
+
+          await startTranslatedReadAloudFromIndex(segmentIndex);
         };
 
         // ── Translate ALL segments to any NON-Hinglish language via Google Translate ──
         const handleTranslateAll = async (langCode) => {
           if (!transcription?.segments?.length || !langCode) return;
+          pauseActiveReadingForTranslation();
+          if (langCode === sourceTranscriptLanguage) {
+            switchTranscriptView("original");
+            return;
+          }
+          if (isTranscriptLanguageFullyCached(langCode)) {
+            switchTranscriptView(langCode);
+            return;
+          }
+
           setShowTranslateMenu(false);
+          const existingTranslations = translationLibrary[langCode] || {};
+          setTranscriptViewLanguage(langCode);
+          setTranslations(existingTranslations);
           const total = transcription.segments.length;
           const langName =
             translateAllLanguages.find((l) => l.code === langCode)?.name ||
@@ -4080,10 +4740,19 @@
                       message: `Translating segment ${event.done} of ${event.total}...`,
                     }));
                     if (event.done % 5 === 0 || event.done === event.total) {
-                      setTranslations((prev) => ({
-                        ...prev,
+                      const nextLanguageTranslations = {
+                        ...existingTranslations,
                         ...batchTranslations,
+                      };
+                      setTranslationLibrary((prev) => ({
+                        ...prev,
+                        [langCode]: {
+                          ...(prev[langCode] || {}),
+                          ...batchTranslations,
+                        },
                       }));
+                      setTranscriptViewLanguage(langCode);
+                      setTranslations(nextLanguageTranslations);
                     }
                   } else if (event.type === "done") {
                     console.log(
@@ -4096,7 +4765,16 @@
               }
             }
 
-            setTranslations((prev) => ({ ...prev, ...batchTranslations }));
+            const finalTranslations = {
+              ...existingTranslations,
+              ...batchTranslations,
+            };
+            setTranslationLibrary((prev) => ({
+              ...prev,
+              [langCode]: finalTranslations,
+            }));
+            setTranscriptViewLanguage(langCode);
+            setTranslations(finalTranslations);
           } catch (error) {
             console.error("Batch translation failed:", error);
             alert("Translation failed: " + error.message);
@@ -4105,7 +4783,6 @@
             setTranslateProgress(null);
           }
         };
-
 
         // Auto-scroll to active segment
         useEffect(() => {
@@ -4148,13 +4825,29 @@
           };
         }, []);
 
+        useEffect(() => {
+          if (!showDocument && ttsPlaying) {
+            stopTts();
+          }
+        }, [showDocument]);
+
+        useEffect(() => {
+          const handleKeyDown = (event) => {
+            if (event.key === "Escape") {
+              setVideoFocused(false);
+            }
+          };
+
+          window.addEventListener("keydown", handleKeyDown);
+          return () => window.removeEventListener("keydown", handleKeyDown);
+        }, []);
+
         // Find active segment for ref
         const activeSegment = transcription?.segments.find(
           (seg) => currentTime >= seg.start && currentTime <= seg.end,
         );
 
         const isReviewDueToday = (() => {
-
           if (!nextReview) return false;
           const nextDate = new Date(nextReview);
           if (Number.isNaN(nextDate.getTime())) return false;
@@ -4221,6 +4914,7 @@
                 fileUrl={documentUrl}
                 fileType={documentType}
                 onClose={() => {
+                  stopTts();
                   setShowDocument(false);
                   setFileType("video");
                   setDocTranslationData(null);
@@ -4242,7 +4936,11 @@
                 isPlaying={isPlaying}
                 setIsPlaying={setIsPlaying}
                 videoReady={videoReady}
-                forceMuted={readAloudActive}
+                forceMuted={
+                  readAloudActive || readAloudPaused || readAloudPending
+                }
+                isExpanded={videoFocused && !showDocument}
+                onToggleExpanded={() => setVideoFocused((prev) => !prev)}
               />
             )}
 
@@ -4259,123 +4957,179 @@
             {/* Right Panel - Scrollable Transcript */}
             <div
               ref={transcriptRef}
-              className="transcript-container"
+              className={`transcript-container ${videoFocused && !showDocument ? "hidden" : ""}`}
               style={{
                 backgroundColor: "#ffffff",
               }}
             >
               {/* Transcript Header with Search */}
               <div className="sticky top-0 z-10 border-b border-gray-200 p-4 bg-white">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="font-semibold" style={{ color: "#1e3a8a" }}>
-                    {showDocument ? "Document Info" : "Transcript"}
-                  </h2>
-                  {/* TTS voice picker – visible in Document Info mode */}
-                  {showDocument && browserTtsAvailable && (
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "6px",
-                      }}
-                    >
-                      <i
-                        className="fas fa-user-circle"
-                        style={{ color: "#94a3b8", fontSize: "13px" }}
-                      ></i>
-                      <select
-                        value={browserVoiceName}
-                        onChange={(e) => setBrowserVoiceName(e.target.value)}
-                        title="Voice"
+                <div
+                  className="mb-3"
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      flexWrap: "wrap",
+                      minWidth: 0,
+                      flex: "1 1 220px",
+                    }}
+                  >
+                    <h2 className="font-semibold" style={{ color: "#1e3a8a" }}>
+                      {showDocument ? "Document Info" : "Transcript"}
+                    </h2>
+                    {/* TTS voice picker – visible in Document Info mode */}
+                    {showDocument && ttsReadAvailable && (
+                      <div
                         style={{
-                          fontSize: "11px",
-                          padding: "3px 6px",
-                          borderRadius: "6px",
-                          border: "1px solid #e2e8f0",
-                          color: "#475569",
-                          background: "#f8fafc",
-                          maxWidth: "160px",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          flexWrap: "wrap",
                         }}
                       >
-                        {(() => {
-                          const en = browserVoices.filter((v) =>
-                            v.lang.startsWith("en"),
-                          );
-                          const hi = browserVoices.filter((v) =>
-                            v.lang.startsWith("hi"),
-                          );
-                          if (en.length || hi.length) {
-                            return (
-                              <>
-                                {en.length > 0 && (
-                                  <optgroup label="English">
-                                    {en.map((v) => (
-                                      <option key={v.name} value={v.name}>
-                                        {v.name}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                                {hi.length > 0 && (
-                                  <optgroup label="Hindi">
-                                    {hi.map((v) => (
-                                      <option key={v.name} value={v.name}>
-                                        {v.name}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                              </>
-                            );
-                          }
-                          return browserVoices.map((v) => (
-                            <option key={v.name} value={v.name}>
-                              {v.name}
+                        <i
+                          className="fas fa-user-circle"
+                          style={{ color: "#94a3b8", fontSize: "13px" }}
+                        ></i>
+                        {browserTtsAvailable && (
+                          <select
+                            value={browserVoiceName}
+                            onChange={(e) =>
+                              setBrowserVoiceName(e.target.value)
+                            }
+                            title="Browser voice"
+                            disabled={ttsPlaying || readAloudActive}
+                            style={{
+                              fontSize: "11px",
+                              padding: "3px 6px",
+                              borderRadius: "6px",
+                              border: "1px solid #e2e8f0",
+                              color: "#475569",
+                              background: "#f8fafc",
+                              maxWidth: "160px",
+                            }}
+                          >
+                            {renderVoiceOptions(browserVoices, ["hi", "en"])}
+                          </select>
+                        )}
+
+                        {/* Speaking Style */}
+                        <i
+                          className={`fas fa-${SPEAKING_STYLES[speakingStyle]?.icon || "comment"}`}
+                          style={{ color: "#94a3b8", fontSize: "12px" }}
+                        ></i>
+                        <select
+                          value={speakingStyle}
+                          onChange={(e) => setSpeakingStyle(e.target.value)}
+                          title={SPEAKING_STYLES[speakingStyle]?.desc}
+                          disabled={ttsPlaying || readAloudActive}
+                          style={{
+                            fontSize: "11px",
+                            padding: "3px 6px",
+                            borderRadius: "6px",
+                            border: "1px solid #e2e8f0",
+                            color: "#475569",
+                            background: "#f8fafc",
+                            maxWidth: "120px",
+                          }}
+                        >
+                          {Object.entries(SPEAKING_STYLES).map(([key, s]) => (
+                            <option key={key} value={key} title={s.desc}>
+                              {s.label}
                             </option>
-                          ));
-                        })()}
-                      </select>
-                    </div>
-                  )}
-                  {!showDocument && isReviewDueToday && (
-                    <span
-                      style={{
-                        fontSize: "11px",
-                        backgroundColor: "#fef3c7",
-                        color: "#92400e",
-                        border: "1px solid #fcd34d",
-                        borderRadius: "999px",
-                        padding: "3px 8px",
-                        marginLeft: "8px",
-                        fontWeight: 600,
-                      }}
-                      title="You have a revision due today"
-                    >
-                      Due today
-                    </span>
-                  )}
-                  {!showDocument && (
-                    <span style={{ fontSize: "12px", color: "#666666" }}>
-                      {Object.keys(translations).length > 0 ? (
-                        <>
-                          <i
-                            className="fas fa-check-circle"
-                            style={{ marginRight: "4px", color: "#22c55e" }}
-                          ></i>
-                          {Object.keys(translations).length} line(s) translated
-                        </>
-                      ) : (
-                        <>
-                          <i
-                            className="fas fa-language"
-                            style={{ marginRight: "4px" }}
-                          ></i>
-                          Click "Translate" on any line
-                        </>
-                      )}
-                    </span>
-                  )}
-                  <div className="flex items-center gap-2">
+                          ))}
+                        </select>
+
+                        {/* Speed slider */}
+                        <i
+                          className="fas fa-tachometer-alt"
+                          style={{ color: "#94a3b8", fontSize: "12px" }}
+                        ></i>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="2.0"
+                          step="0.05"
+                          value={ttsRate}
+                          onChange={(e) =>
+                            setTtsRate(parseFloat(e.target.value))
+                          }
+                          title={`Speed: ${ttsRate.toFixed(2)}x`}
+                          disabled={ttsPlaying || readAloudActive}
+                          style={{ width: "60px", accentColor: "#6366f1" }}
+                        />
+                        <span
+                          style={{
+                            fontSize: "10px",
+                            color: "#94a3b8",
+                            minWidth: "28px",
+                          }}
+                        >
+                          {ttsRate.toFixed(1)}x
+                        </span>
+                      </div>
+                    )}
+                    {!showDocument && isReviewDueToday && (
+                      <span
+                        style={{
+                          fontSize: "11px",
+                          backgroundColor: "#fef3c7",
+                          color: "#92400e",
+                          border: "1px solid #fcd34d",
+                          borderRadius: "999px",
+                          padding: "3px 8px",
+                          marginLeft: "8px",
+                          fontWeight: 600,
+                        }}
+                        title="You have a revision due today"
+                      >
+                        Due today
+                      </span>
+                    )}
+                    {!showDocument && (
+                      <span style={{ fontSize: "12px", color: "#666666" }}>
+                        {activeTranslationCount > 0 ? (
+                          <>
+                            <i
+                              className="fas fa-check-circle"
+                              style={{ marginRight: "4px", color: "#22c55e" }}
+                            ></i>
+                            Viewing{" "}
+                            {getTranscriptLanguageLabel(transcriptViewLanguage)}{" "}
+                            • {activeTranslationCount} line(s) translated
+                          </>
+                        ) : (
+                          <>
+                            <i
+                              className="fas fa-language"
+                              style={{ marginRight: "4px" }}
+                            ></i>
+                            Click "Translate" on any line
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className="flex items-center gap-2"
+                    style={{
+                      flexWrap: "wrap",
+                      justifyContent: "flex-end",
+                      rowGap: "8px",
+                      flex: "1 1 320px",
+                      minWidth: 0,
+                    }}
+                  >
                     {showDocument && (
                       <button
                         onClick={handleBackToHome}
@@ -4427,6 +5181,25 @@
 
                     {!showDocument && transcription && (
                       <>
+                        <select
+                          value={transcriptViewLanguage}
+                          onChange={(e) => switchTranscriptView(e.target.value)}
+                          disabled={
+                            isTranslatingAll ||
+                            isTranslating ||
+                            readAloudActive ||
+                            ttsPlaying
+                          }
+                          title="Switch between the original transcript and cached translated transcripts"
+                          className="px-2.5 py-1.5 text-xs rounded-md bg-slate-100 text-slate-700 border border-slate-200"
+                          style={{ whiteSpace: "nowrap", maxWidth: "220px" }}
+                        >
+                          {availableTranscriptOptions.map((option) => (
+                            <option key={option.code} value={option.code}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
                         <div
                           ref={translateMenuRef}
                           style={{ position: "relative" }}
@@ -4521,183 +5294,127 @@
                         </button>
                       </>
                     )}
-                    {!showDocument && Object.keys(translations).length > 0 && (
+                    {!showDocument && activeTranslationCount > 0 && (
                       <>
-                        <button
-                          onClick={() => {
-                            stopReadAloud();
-                            setTranslations({});
-                          }}
-                          className="px-2.5 py-1.5 text-xs rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200"
-                          title="Show original transcript (clear all translations)"
-                          style={{ whiteSpace: "nowrap" }}
-                        >
-                          <i className="fas fa-undo mr-1"></i>
-                          Original
-                        </button>
-                        {/* Voice picker for Read Aloud */}
-                        {browserTtsAvailable && browserVoices.length > 0 && (
+                        {ttsReadAvailable && (
                           <div
                             style={{
                               display: "flex",
                               alignItems: "center",
                               gap: "4px",
+                              flexWrap: "wrap",
                             }}
                           >
-                            <i
-                              className="fas fa-user-circle"
-                              style={{ color: "#a78bfa", fontSize: "12px" }}
-                            ></i>
+                            {browserTtsAvailable &&
+                              browserVoices.length > 0 && (
+                                <select
+                                  value={browserVoiceName}
+                                  onChange={(e) =>
+                                    setBrowserVoiceName(e.target.value)
+                                  }
+                                  title="Select any available browser voice"
+                                  disabled={readAloudActive || ttsPlaying}
+                                  style={{
+                                    fontSize: "11px",
+                                    padding: "3px 6px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #e9d5ff",
+                                    color: "#6b21a8",
+                                    background:
+                                      readAloudActive || ttsPlaying
+                                        ? "#f3e8ff"
+                                        : "#faf5ff",
+                                    maxWidth: "170px",
+                                    cursor:
+                                      readAloudActive || ttsPlaying
+                                        ? "not-allowed"
+                                        : "pointer",
+                                    opacity:
+                                      readAloudActive || ttsPlaying ? 0.6 : 1,
+                                  }}
+                                >
+                                  {renderVoiceOptions(browserVoices, [
+                                    "hi",
+                                    "en",
+                                  ])}
+                                </select>
+                              )}
                             <select
-                              value={browserVoiceName}
-                              onChange={(e) =>
-                                setBrowserVoiceName(e.target.value)
-                              }
-                              title="Select voice for Read Aloud"
-                              disabled={readAloudActive}
+                              value={speakingStyle}
+                              onChange={(e) => setSpeakingStyle(e.target.value)}
+                              title={SPEAKING_STYLES[speakingStyle]?.desc}
+                              disabled={readAloudActive || ttsPlaying}
                               style={{
                                 fontSize: "11px",
                                 padding: "3px 6px",
                                 borderRadius: "6px",
                                 border: "1px solid #e9d5ff",
                                 color: "#6b21a8",
-                                background: readAloudActive
-                                  ? "#f3e8ff"
-                                  : "#faf5ff",
-                                maxWidth: "140px",
-                                cursor: readAloudActive
-                                  ? "not-allowed"
-                                  : "pointer",
-                                opacity: readAloudActive ? 0.6 : 1,
+                                background:
+                                  readAloudActive || ttsPlaying
+                                    ? "#f3e8ff"
+                                    : "#faf5ff",
+                                maxWidth: "120px",
+                                cursor:
+                                  readAloudActive || ttsPlaying
+                                    ? "not-allowed"
+                                    : "pointer",
+                                opacity:
+                                  readAloudActive || ttsPlaying ? 0.6 : 1,
                               }}
                             >
-                              {(() => {
-                                // Detect translated language from first translated segment
-                                const firstTrans =
-                                  Object.values(translations)[0];
-                                const transLang = firstTrans?.language || "en";
-                                const transBcp =
-                                  BROWSER_LANG_MAP[transLang] || transLang;
-
-                                // Language display names
-                                const LANG_NAMES = {
-                                  en: "English",
-                                  hi: "Hindi",
-                                  zh: "Chinese",
-                                  ja: "Japanese",
-                                  ko: "Korean",
-                                  de: "German",
-                                  fr: "French",
-                                  ru: "Russian",
-                                  pt: "Portuguese",
-                                  es: "Spanish",
-                                  it: "Italian",
-                                  ar: "Arabic",
-                                  bn: "Bengali",
-                                  ur: "Urdu",
-                                  tr: "Turkish",
-                                  vi: "Vietnamese",
-                                  th: "Thai",
-                                  nl: "Dutch",
-                                  pl: "Polish",
-                                  sv: "Swedish",
-                                };
-
-                                const isHinglish = transLang === "hinglish";
-                                const hiVoices = browserVoices.filter((v) =>
-                                  v.lang.startsWith("hi"),
-                                );
-                                const enVoices = browserVoices.filter((v) =>
-                                  v.lang.startsWith("en"),
-                                );
-
-                                // For Hinglish: show Hindi + English voices
-                                if (isHinglish) {
-                                  if (hiVoices.length || enVoices.length) {
-                                    return (
-                                      <>
-                                        {hiVoices.length > 0 && (
-                                          <optgroup label="Hindi (Hinglish)">
-                                            {hiVoices.map((v) => (
-                                              <option
-                                                key={v.name}
-                                                value={v.name}
-                                              >
-                                                {v.name}
-                                              </option>
-                                            ))}
-                                          </optgroup>
-                                        )}
-                                        {enVoices.length > 0 && (
-                                          <optgroup label="English">
-                                            {enVoices.map((v) => (
-                                              <option
-                                                key={v.name}
-                                                value={v.name}
-                                              >
-                                                {v.name}
-                                              </option>
-                                            ))}
-                                          </optgroup>
-                                        )}
-                                      </>
-                                    );
-                                  }
-                                }
-
-                                // For other languages: show translated-lang voices + Hindi + English
-                                const transVoices = browserVoices.filter((v) =>
-                                  v.lang.startsWith(transBcp),
-                                );
-                                const transLabel =
-                                  LANG_NAMES[transLang] ||
-                                  transLang.toUpperCase();
-                                // Avoid duplicating Hindi/English if they are the translated language
-                                const showHi =
-                                  transBcp !== "hi" && hiVoices.length > 0;
-                                const showEn =
-                                  transBcp !== "en" && enVoices.length > 0;
-
-                                if (transVoices.length || showHi || showEn) {
-                                  return (
-                                    <>
-                                      {transVoices.length > 0 && (
-                                        <optgroup label={transLabel}>
-                                          {transVoices.map((v) => (
-                                            <option key={v.name} value={v.name}>
-                                              {v.name}
-                                            </option>
-                                          ))}
-                                        </optgroup>
-                                      )}
-                                      {showHi && (
-                                        <optgroup label="Hindi">
-                                          {hiVoices.map((v) => (
-                                            <option key={v.name} value={v.name}>
-                                              {v.name}
-                                            </option>
-                                          ))}
-                                        </optgroup>
-                                      )}
-                                      {showEn && (
-                                        <optgroup label="English">
-                                          {enVoices.map((v) => (
-                                            <option key={v.name} value={v.name}>
-                                              {v.name}
-                                            </option>
-                                          ))}
-                                        </optgroup>
-                                      )}
-                                    </>
-                                  );
-                                }
-                                return browserVoices.map((v) => (
-                                  <option key={v.name} value={v.name}>
-                                    {v.name}
+                              {Object.entries(SPEAKING_STYLES).map(
+                                ([key, s]) => (
+                                  <option key={key} value={key} title={s.desc}>
+                                    {s.label}
                                   </option>
-                                ));
-                              })()}
+                                ),
+                              )}
                             </select>
+                            <input
+                              type="range"
+                              min="0.5"
+                              max="2.0"
+                              step="0.05"
+                              value={ttsRate}
+                              onChange={(e) =>
+                                setTtsRate(parseFloat(e.target.value))
+                              }
+                              title={`Speed: ${ttsRate.toFixed(2)}x`}
+                              disabled={readAloudActive || ttsPlaying}
+                              style={{
+                                width: "60px",
+                                accentColor: "#7c3aed",
+                                opacity:
+                                  readAloudActive || ttsPlaying ? 0.6 : 1,
+                              }}
+                            />
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                color: "#6b21a8",
+                                minWidth: "28px",
+                              }}
+                            >
+                              {ttsRate.toFixed(1)}x
+                            </span>
+                            <i
+                              className={`fas fa-${SPEAKING_STYLES[speakingStyle]?.icon || "comment"}`}
+                              style={{ color: "#a78bfa", fontSize: "12px" }}
+                              title={SPEAKING_STYLES[speakingStyle]?.desc}
+                            ></i>
+                            <span
+                              style={{
+                                fontSize: "11px",
+                                color: "#6b21a8",
+                                maxWidth: "120px",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {Object.entries(SPEAKING_STYLES).find(
+                                ([key]) => key === speakingStyle,
+                              )?.[1]?.label || "Neutral"}
+                            </span>
                           </div>
                         )}
                         <button
@@ -4705,20 +5422,38 @@
                           disabled={isTranslatingAll}
                           className={`px-2.5 py-1.5 text-xs rounded-md disabled:opacity-50 disabled:cursor-not-allowed ${
                             readAloudActive
-                              ? "bg-red-100 text-red-700 hover:bg-red-200"
+                              ? "bg-amber-100 text-amber-800 hover:bg-amber-200"
                               : "bg-purple-100 text-purple-700 hover:bg-purple-200"
                           }`}
                           title={
                             readAloudActive
-                              ? "Stop read aloud"
-                              : "Read translated transcript aloud (video plays muted in sync)"
+                              ? readAloudPaused
+                                ? "Resume translated read aloud"
+                                : "Pause translated read aloud"
+                              : "Read translated transcript aloud in sync while the media stays muted"
                           }
                           style={{ whiteSpace: "nowrap" }}
                         >
                           <i
-                            className={`fas fa-${readAloudActive ? "stop" : "headphones"} mr-1`}
+                            className={`fas fa-${readAloudActive ? (readAloudPaused ? "play" : "pause") : "headphones"} mr-1`}
                           ></i>
-                          {readAloudActive ? "Stop" : "Read Aloud"}
+                          {readAloudActive
+                            ? readAloudPaused
+                              ? "Resume"
+                              : "Pause"
+                            : "Read Aloud"}
+                        </button>
+                        <button
+                          onClick={() => {
+                            stopReadAloud();
+                            switchTranscriptView("original");
+                          }}
+                          className="px-2.5 py-1.5 text-xs rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200"
+                          title="Switch back to the original transcript"
+                          style={{ whiteSpace: "nowrap" }}
+                        >
+                          <i className="fas fa-undo mr-1"></i>
+                          Original
                         </button>
                       </>
                     )}
@@ -5121,8 +5856,8 @@
                                 </select>
                               )}
 
-                              {/* Read Translation aloud (Browser TTS) */}
-                              {browserTtsAvailable && (
+                              {/* Read Translation aloud */}
+                              {ttsReadAvailable && (
                                 <button
                                   onClick={() =>
                                     speakText(raw, langCode.toLowerCase())
@@ -5649,8 +6384,8 @@
                                 </select>
                               )}
 
-                              {/* Read aloud button (Browser TTS) */}
-                              {browserTtsAvailable && (
+                              {/* Read aloud button */}
+                              {ttsReadAvailable && (
                                 <button
                                   onClick={() => speakText(raw, "en")}
                                   title={
@@ -6062,7 +6797,9 @@
                                   color: "#6b21a8",
                                 }}
                               >
-                                Reading Aloud — Video muted
+                                {readAloudPaused
+                                  ? "Read Aloud Paused — Video muted"
+                                  : "Reading Aloud — Video muted"}
                               </span>
                               {readAloudSegIdx >= 0 &&
                                 transcription?.segments && (
@@ -6077,22 +6814,56 @@
                                   </span>
                                 )}
                             </div>
-                            <button
-                              onClick={stopReadAloud}
+                            <div
                               style={{
-                                background: "none",
-                                border: "1px solid #c084fc",
-                                borderRadius: "4px",
-                                padding: "2px 10px",
-                                fontSize: "11px",
-                                color: "#9333ea",
-                                cursor: "pointer",
-                                fontWeight: 600,
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "8px",
                               }}
                             >
-                              <i className="fas fa-stop mr-1"></i>
-                              Stop
-                            </button>
+                              <button
+                                onClick={() => {
+                                  if (readAloudPaused) {
+                                    startTranslatedReadAloudFromIndex(
+                                      readAloudResumeIdx,
+                                    );
+                                  } else {
+                                    pauseReadAloud();
+                                  }
+                                }}
+                                style={{
+                                  background: "none",
+                                  border: "1px solid #c084fc",
+                                  borderRadius: "4px",
+                                  padding: "2px 10px",
+                                  fontSize: "11px",
+                                  color: "#9333ea",
+                                  cursor: "pointer",
+                                  fontWeight: 600,
+                                }}
+                              >
+                                <i
+                                  className={`fas fa-${readAloudPaused ? "play" : "pause"} mr-1`}
+                                ></i>
+                                {readAloudPaused ? "Resume" : "Pause"}
+                              </button>
+                              <button
+                                onClick={stopReadAloud}
+                                style={{
+                                  background: "none",
+                                  border: "1px solid #c084fc",
+                                  borderRadius: "4px",
+                                  padding: "2px 10px",
+                                  fontSize: "11px",
+                                  color: "#9333ea",
+                                  cursor: "pointer",
+                                  fontWeight: 600,
+                                }}
+                              >
+                                <i className="fas fa-stop mr-1"></i>
+                                Stop
+                              </button>
+                            </div>
                           </div>
                         )}
                         {filteredSegments.map((segment, idx) => {
@@ -6106,6 +6877,9 @@
                               currentTime={currentTime}
                               onSeek={handleSeek}
                               onTogglePlay={togglePlay}
+                              onTimestampReadAloud={
+                                handleTranslatedTimestampReadAloud
+                              }
                               isActive={isActive}
                               segmentRef={activeSegmentRef}
                               searchQuery={searchQuery}
@@ -6114,6 +6888,7 @@
                               onRevert={handleRevert}
                               targetLanguage={targetLanguage}
                               setTargetLanguage={setTargetLanguage}
+                              sourceLanguage={sourceTranscriptLanguage}
                               isTranslating={isTranslating}
                               isSelected={selectedSegment === segment.id}
                               onSelect={setSelectedSegment}
@@ -6168,9 +6943,6 @@
               transcription={transcription}
               documentText={docPageText}
             />
-
-
-
           </div>
         );
       };

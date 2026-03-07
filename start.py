@@ -9,10 +9,10 @@ import sys
 import subprocess
 
 # ── Auto-select the virtual-environment Python ─────────────────────────────
-# The .venv has the correct numpy (2.x), torch (2.10), transformers (4.57.3),
-# qwen_tts, and all other dependencies.  If we're not already running inside
-# it, restart immediately with the .venv Python so every package uses the
-# same consistent environment (avoids numpy ABI conflicts with dtw, etc.).
+# The .venv has the correct numpy (2.x), torch (2.10), and all other
+# dependencies.  If we're not already running inside it, restart immediately
+# with the .venv Python so every package uses the same consistent environment
+# (avoids numpy ABI conflicts with dtw, etc.).
 _venv_python = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             '.venv', 'Scripts', 'python.exe')
 if os.path.exists(_venv_python):
@@ -21,6 +21,20 @@ if os.path.exists(_venv_python):
     if _cur != _venv:
         sys.exit(subprocess.run([_venv_python] + sys.argv).returncode)
 # ───────────────────────────────────────────────────────────────────────────
+
+# Default Hugging Face cache location for this app (can be overridden by env vars)
+_default_hf_home = r"D:\HF"
+if not os.environ.get("HF_HOME"):
+    os.environ["HF_HOME"] = _default_hf_home
+
+_default_hf_hub = os.path.join(os.environ["HF_HOME"], "hub")
+if not os.environ.get("HUGGINGFACE_HUB_CACHE"):
+    os.environ["HUGGINGFACE_HUB_CACHE"] = _default_hf_hub
+if not os.environ.get("HF_HUB_CACHE"):
+    os.environ["HF_HUB_CACHE"] = _default_hf_hub
+
+os.makedirs(os.environ["HF_HOME"], exist_ok=True)
+os.makedirs(os.environ["HUGGINGFACE_HUB_CACHE"], exist_ok=True)
 
 import webbrowser
 import time
@@ -58,7 +72,13 @@ def main():
     
     def run_server():
         print(f"\n🚀 Starting server on http://localhost:{port}")
-        app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False)
+        app.run(
+            host='0.0.0.0',
+            port=port,
+            debug=False,
+            use_reloader=False,
+            threaded=True,
+        )
     
     server_thread = Thread(target=run_server, daemon=True)
     server_thread.start()
